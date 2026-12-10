@@ -3,6 +3,7 @@ import { formatMetaError, sendMetaTemplate, type MetaCredentials } from '@/lib/m
 import { assertMetaDispatchAllowed } from '@/lib/metaDispatchGuard';
 import { logOpsAlert } from '@/lib/opsAlert';
 import { isSubscriptionAllowedToDispatch } from '@/lib/billing';
+import { domuSalesGate } from '@/lib/domuSales';
 import { notifyTenantAdmins } from '@/lib/notify';
 import { GLOBAL_SYSTEM_TEMPLATES } from '@/lib/globalTemplates';
 import { loadFollowUpSettings, scheduleCampaignFollowUp } from '@/lib/followUp';
@@ -112,7 +113,10 @@ export async function dispatchCampaignPending(
     .eq('tenant_id', campaign.tenant_id)
     .maybeSingle();
 
-  if (!isSubscriptionAllowedToDispatch(subscription?.status)) {
+  // Conta do Domu Sales: quem decide é o Domu Sales (Pro e pagamento em dia).
+  const external = await domuSalesGate(campaign.tenant_id);
+  const allowed = external === 'not_external' ? isSubscriptionAllowedToDispatch(subscription?.status) : external === 'allowed';
+  if (!allowed) {
     if (status === 'RUNNING') {
       // Vai para o fim da fila do cron, sem ocupar a vez das outras campanhas.
       await supabaseAdmin

@@ -355,6 +355,8 @@ export function toMetaPositionalBody(bodyText: string): {
     descricao: 'apartamento 2 quartos com varanda',
     promocao: 'lavagem completa por R$ 70',
     novidade: 'novos horários aos sábados',
+    oferta: 'fone sem fio por R$ 89,90',
+    link: 'https://sales.domutech.digital/minha-loja',
     nome_comprador: 'Juliana',
     aviso: 'Barbearia do João assinou o plano Starter',
     resumo: 'R$ 2.450 em 38 atendimentos, 12% a mais que a semana anterior',

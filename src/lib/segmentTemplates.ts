@@ -8,6 +8,7 @@ import { after } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseServer';
 import { logger } from '@/lib/logger';
 import { isSubscriptionAllowedToDispatch } from '@/lib/billing';
+import { domuSalesGate, isLojaSegment } from '@/lib/domuSales';
 import { createMetaMessageTemplate, resolveMetaCredentials } from '@/lib/metaClient';
 import { isRealEstateSegment } from '@/lib/segmentConfig';
 import { schedulingVerticalOf } from '@/lib/schedulingVerticals';
@@ -121,6 +122,26 @@ ${OPT_OUT}`,
   },
 ];
 
+/** Lojas do Domu Sales: novidade, oferta com foto e retomar contato, sempre com o link da loja. */
+const LOJA: SegmentTemplateDef[] = [
+  {
+    name: 'novidade_loja',
+    description: 'Avisar que chegou produto novo na loja.',
+    body: `Olá, {{nome}}! Chegou novidade na {{empresa}}: {{novidade}}.\n\nVeja na loja: {{link}}\n\n${OPT_OUT}`,
+  },
+  {
+    name: 'oferta_loja_imagem',
+    image: true,
+    description: 'Divulgar uma oferta com foto do produto.',
+    body: `Olá, {{nome}}! Oferta na {{empresa}}: {{oferta}}.\n\nAproveite aqui: {{link}}\n\n${OPT_OUT}`,
+  },
+  {
+    name: 'retomar_contato_loja',
+    description: 'Chamar de volta quem já conversou com a loja.',
+    body: `Oi, {{nome}}! Aqui é da {{empresa}}. Separamos produtos novos para você.\n\nDá uma olhada: {{link}}\n\n${OPT_OUT}`,
+  },
+];
+
 const GENERAL: SegmentTemplateDef[] = [
   {
     name: 'novidades_empresa',
@@ -146,6 +167,7 @@ export function segmentTemplateDefs(segment: string | null | undefined): Segment
   if (scheduling === 'automotivo') return AUTOMOTIVE;
   if (scheduling === 'saude') return HEALTH_BEAUTY;
   if (isPizzeriaSegment(segment)) return FOOD;
+  if (isLojaSegment(segment)) return LOJA;
   return GENERAL;
 }
 
@@ -175,7 +197,9 @@ export async function provisionSegmentTemplates(tenantId: string): Promise<Provi
     await supabaseAdmin.from('tenants').update({ templates_provisioned_at: new Date().toISOString() }).eq('id', tenantId);
     return { ...result, reason: 'Conta da Domu.' };
   }
-  if (!isSubscriptionAllowedToDispatch(sub?.status)) return { ...result, reason: 'Assinatura ainda não ativa.' };
+  const external = await domuSalesGate(tenantId);
+  const allowed = external === 'not_external' ? isSubscriptionAllowedToDispatch(sub?.status) : external === 'allowed';
+  if (!allowed) return { ...result, reason: 'Assinatura ainda não ativa.' };
 
   try {
     const creds = await resolveMetaCredentials(tenantId);

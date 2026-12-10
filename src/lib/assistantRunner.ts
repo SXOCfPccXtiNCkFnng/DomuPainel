@@ -63,6 +63,9 @@ import {
 import { buildSalesSystemPrompt, couponText, plansText } from '@/lib/salesPrompt';
 import { executeSalesTool, salesToolDeclarations } from '@/lib/salesTools';
 import { SALES_HANDOFF_TOOLS } from '@/lib/salesMonitorRules';
+import { domuSalesGate, isLojaSegment, loadLojaCatalog } from '@/lib/domuSales';
+import { buildLojaSystemPrompt } from '@/lib/lojaPrompt';
+import { executeLojaTool, LOJA_HANDOFF_TOOLS, lojaToolDeclarations } from '@/lib/lojaTools';
 import { appBaseUrl } from '@/lib/email';
 import { syncProspectStatus } from '@/lib/salesMonitor';
 import {
@@ -112,7 +115,7 @@ type ToolKit = {
 
 /** Ferramentas que agem de verdade (o cliente precisa saber o resultado). */
 const BOOKING_TOOLS = ['agendar', 'solicitar_visita', 'registrar_pedido'];
-const HANDOFF_TOOLS = ['chamar_equipe', 'chamar_corretor', ...SALES_HANDOFF_TOOLS];
+const HANDOFF_TOOLS = ['chamar_equipe', 'chamar_corretor', ...SALES_HANDOFF_TOOLS, ...LOJA_HANDOFF_TOOLS];
 
 async function callGemini(
   apiKey: string,
@@ -369,7 +372,7 @@ async function loadLeadForAssistant(tenantId: string, leadId: string): Promise<{
 }
 
 /** 'vendas': a atendente que vende a própria Domu (conta DOMU_SALES_TENANT_ID). */
-type Vertical = SchedulingVertical | 'imobiliario' | 'pizzaria' | 'vendas';
+type Vertical = SchedulingVertical | 'imobiliario' | 'pizzaria' | 'vendas' | 'loja';
 
 /** Ramos que têm atendente de IA: os de agenda (lava rápido, saúde e beleza), o imobiliário e o delivery de comida. */
 export function assistantVertical(segment: string | null | undefined): Vertical | null {
@@ -377,6 +380,7 @@ export function assistantVertical(segment: string | null | undefined): Vertical 
   if (scheduling) return scheduling;
   if (isRealEstateSegment(segment ?? null)) return 'imobiliario';
   if (isPizzeriaSegment(segment)) return 'pizzaria';
+  if (isLojaSegment(segment)) return 'loja';
   return null;
 }
 
@@ -411,6 +415,21 @@ async function prepareVertical(vertical: Vertical, input: VerticalInput): Promis
       toolkit: { declarations: salesToolDeclarations(), execute: (name, args) => executeSalesTool(name, args, base) },
       knownPrices: plans.flatMap((g) => g.plans.flatMap((p) => [p.price, Math.round(p.price * 0.95)])),
       ownerText: `${couponText(coupon)}\n${plansText(plans)}`,
+    };
+  }
+
+  if (vertical === 'loja') {
+    // Lojas do Domu Sales: o catálogo vem de lá na hora (preço e link sempre atuais).
+    const loaded = await loadLojaCatalog(base.tenantId);
+    if (!loaded) throw new Error('Catálogo do Domu Sales indisponível.');
+    const { catalog, email } = loaded;
+    return {
+      systemPrompt: buildLojaSystemPrompt({ settings, companyName: base.companyName, catalog, customerName: base.leadName, now: base.now }),
+      toolkit: {
+        declarations: lojaToolDeclarations(catalog.products.some((p) => p.own)),
+        execute: (name, args) => executeLojaTool(name, args, { ...base, catalog, ownerEmail: email }),
+      },
+      knownPrices: catalog.products.flatMap((p) => [p.price, p.oldPrice].filter((n): n is number => n != null)),
     };
   }
 
@@ -559,7 +578,13 @@ export async function runAssistantForTrigger(trigger: AssistantTrigger): Promise
     const vertical: Vertical | null = tenant ? (sales ? 'vendas' : assistantVertical(tenant.segment)) : null;
     if (!tenant || !vertical || (!sales && !settingsRow?.enabled)) return;
 
-    if (!sales) {
+    // Contas do Domu Sales pagam lá: o Domu Sales diz na hora se a conta pode usar (Pro e em dia).
+    const external = sales ? 'not_external' : await domuSalesGate(tenantId);
+    if (external === 'blocked') {
+      logger.info('assistant.subscription_inactive', { tenantId, status: 'DOMU_SALES_BLOQUEADA' });
+      return;
+    }
+    if (!sales && external === 'not_external') {
       // Assinatura cancelada, vencida ou sem pagamento: a atendente para (mesma regra dos disparos e lembretes).
       const { data: subscription } = await supabaseAdmin
         .from('subscriptions')
